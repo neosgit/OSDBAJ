@@ -1,0 +1,91 @@
+name: Daily Apply Link Checker
+
+on:
+  schedule:
+    - cron: '17 5 * * *'    # 10:47 AM IST daily. Change with https://crontab.guru
+  workflow_dispatch:        # "Run workflow" button in the Actions tab, anytime
+
+concurrency:
+  group: link-checker
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  check-links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js (for the anti-bot wall solver)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: |
+          pip install --quiet curl_cffi playwright requests
+          npm install --silent jsdom
+          python -m playwright install chromium --only-shell
+          sudo python -m playwright install-deps chromium
+
+      - name: Run pipeline (scrape -> click links -> recheck -> classify -> 2 render tiers -> report)
+        run: bash run_all.sh
+
+      - name: Show report in run summary
+        if: always()
+        run: cat report.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Report and Issue Management
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          total=$(jq -r '.total' summary.json 2>/dev/null || echo 0)
+          dead=$(jq -r '.dead' summary.json 2>/dev/null || echo 0)
+          closed=$(jq -r '.closed' summary.json 2>/dev/null || echo 0)
+          review=$(jq -r '.needs_review' summary.json 2>/dev/null || echo 0)
+
+          gh label create link-report --force || true
+
+          if [ "$dead" -gt 0 ] || [ "$closed" -gt 0 ] || [ "$review" -gt 0 ]; then
+            gh issue create --label link-report \
+              --title "🩺 Link check $(date +'%Y-%m-%d') — $dead dead, $closed closed, $review to review ($total checked)" \
+              --body-file report.md
+          else
+            for issue in $(gh issue list --label link-report --state open --json number -q '.[].number'); do
+              gh issue close "$issue" -c "✅ All clear this run — $total checked, nothing to act on." || true
+            done
+            gh issue create --label link-report --title "✅ All clear $(date +'%Y-%m-%d')" --body-file report.md || true
+          fi
+
+      - name: Commit baseline for tomorrow's diff
+        if: always()
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+          git add report_final.csv || true
+          git commit -m "Update baseline report $(date +'%Y-%m-%d')" || true
+          git push || true
+
+      - name: Upload report files (incl. interactive HTML)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apply-link-report
+          path: |
+            report.md
+            report.html
+            report_final.csv
+            summary.json
+          retention-days: 90
