@@ -34,10 +34,9 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python3 -m pip install --quiet curl_cffi playwright requests
+          python3 -m pip install -r requirements.txt
           npm install --silent jsdom
-          python3 -m playwright install chromium --only-shell
-          sudo python3 -m playwright install-deps chromium
+          python3 -m playwright install --with-deps chromium --only-shell
 
       - name: Run pipeline (scrape -> click links -> recheck -> classify -> 2 render tiers -> report)
         run: bash run_all.sh
